@@ -1551,6 +1551,7 @@ function ProjectListPage({
   const [projects, setProjects] = useState([]);
   const [todos, setTodos] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [showNew, setShowNew] = useState(false);
   const [newName, setNewName] = useState('');
   const [newClient, setNewClient] = useState('');
@@ -1558,14 +1559,19 @@ function ProjectListPage({
   const [labelEdits, setLabelEdits] = useState({});
   const load = useCallback(async () => {
     setLoading(true);
+    setLoadError('');
     const {
-      data: p
+      data: p,
+      error: pErr
     } = await db.from('projects').select('*').order('created_at', {
       ascending: false
     });
     const {
-      data: t
+      data: t,
+      error: tErr
     } = await db.from('todos').select('*, projects(name)').eq('is_done', false);
+    const loadErr = pErr || tErr;
+    if (loadErr) setLoadError(String(loadErr.message || loadErr.details || JSON.stringify(loadErr) || '未知錯誤').slice(0, 300));
     let visible = p || [];
     if (user.role !== 'admin') {
       // Non-admin: own projects + projects with granted access
@@ -1978,7 +1984,45 @@ function ProjectListPage({
   }, "\u532F\u5165\u5C08\u6848"), /*#__PURE__*/React.createElement("button", {
     className: "btn btn-primary btn-sm",
     onClick: () => setShowNew(true)
-  }, "\u5EFA\u7ACB\u65B0\u5C08\u6848"))), statusGroups.map(function (sg) {
+  }, "\u5EFA\u7ACB\u65B0\u5C08\u6848"))), loadError ? React.createElement('div', {
+    style: {
+      background: '#FEF2F2',
+      border: '1px solid #F87171',
+      color: '#8B2E2E',
+      borderRadius: 8,
+      padding: '12px 16px',
+      marginTop: 12,
+      marginBottom: 16,
+      fontSize: 13,
+      lineHeight: 1.8
+    }
+  }, React.createElement('div', {
+    style: {
+      fontWeight: 700
+    }
+  }, '讀取專案資料時發生問題（只是讀取失敗，資料沒有被刪除）'), React.createElement('div', {
+    style: {
+      wordBreak: 'break-all'
+    }
+  }, '原因：' + loadError), React.createElement('div', null, '可能是目前的環境（例如預覽窗格）擋住了連到資料庫的網路，或網路不穩。請按右上角「重新讀取列表」再試一次，或改用 Chrome／Safari 開啟。'), React.createElement('div', {
+    style: {
+      color: '#A66',
+      fontSize: 12
+    }
+  }, '連線的資料庫：' + String(SUPABASE_URL).replace(/^https?:\/\//, ''))) : null, !loadError && !projects.length ? React.createElement('div', {
+    style: {
+      textAlign: 'center',
+      color: '#888',
+      padding: '48px 0',
+      fontSize: 13,
+      lineHeight: 1.9
+    }
+  }, React.createElement('div', null, '目前沒有專案。可按右上角「建立新專案」或「匯入專案」。'), React.createElement('div', {
+    style: {
+      fontSize: 12,
+      color: '#AAA'
+    }
+  }, '連線的資料庫：' + String(SUPABASE_URL).replace(/^https?:\/\//, ''))) : null, statusGroups.map(function (sg) {
     var list = projects.filter(function (p) {
       return (p.status || 'active') === sg.key;
     });
