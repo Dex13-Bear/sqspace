@@ -665,6 +665,54 @@ function Modal({
 // ─────────────────────────────────────────
 // PRINT SYSTEM — opens a clean new window
 // ─────────────────────────────────────────
+// ─────────────────────────────────────────
+// 報價版本（work_categories.scheme 存版本名稱，例如 A、B、v1、v2）
+// 目前採用的版本記在 settings：quote_version_<projectId>
+// 專案總表、列印、請款、合約、結算、排程都只讀目前版本
+// ─────────────────────────────────────────
+const QV_KEY = pid => 'quote_version_' + pid;
+const sortVersions = arr => [...arr].sort((a, b) => String(a).localeCompare(String(b), undefined, { numeric: true }));
+async function getQuoteVersions(pid) {
+  const { data } = await db.from('work_categories').select('scheme').eq('project_id', pid);
+  const vs = sortVersions([...new Set((data || []).map(c => c.scheme || 'A'))]);
+  return vs.length ? vs : ['A'];
+}
+async function getActiveQuoteVersion(pid, versions) {
+  const vs = versions || await getQuoteVersions(pid);
+  const { data } = await db.from('settings').select('value').eq('key', QV_KEY(pid)).maybeSingle();
+  if (data && data.value && vs.includes(data.value)) return data.value;
+  const vNums = vs.filter(v => /^v\d+$/i.test(v));
+  if (vNums.length) return vNums[vNums.length - 1];
+  return vs.includes('A') ? 'A' : vs[vs.length - 1];
+}
+async function setActiveQuoteVersion(pid, v) {
+  await db.from('settings').upsert({ key: QV_KEY(pid), value: v }, { onConflict: 'key' });
+}
+// 回傳 { data } 形式，可直接取代原本的 db 查詢放進 Promise.all
+async function qvCats(pid) {
+  const v = await getActiveQuoteVersion(pid);
+  const r = await db.from('work_categories').select('*').eq('project_id', pid).order('sort_order');
+  return { ...r, data: (r.data || []).filter(c => (c.scheme || 'A') === v), version: v };
+}
+async function qvItems(pid) {
+  const [c, i] = await Promise.all([qvCats(pid), db.from('work_items').select('*').eq('project_id', pid).order('sort_order')]);
+  const ids = new Set(c.data.map(x => x.id));
+  return { ...i, data: (i.data || []).filter(x => ids.has(x.category_id)), version: c.version };
+}
+// 請款方式（每個專案各自設定），記在 settings：payment_plan_<projectId>
+const PAYMENT_PLANS = {
+  five: { label: '五期（10/30/25/25/10）', stages: [
+    { name: '第一期　設計風格樣式確認', percentage: 10 },
+    { name: '第二期　開工款', percentage: 30 },
+    { name: '第三期　木工天花板封版完成', percentage: 25 },
+    { name: '第四期　天花及壁面油漆批土完成', percentage: 25 },
+    { name: '尾款　工地清潔現場驗收完工', percentage: 10 }] },
+  half: { label: '兩期（開工 50%／完工 50%）', stages: [
+    { name: '第一期　開工款', percentage: 50 },
+    { name: '第二期　完工款', percentage: 50 }] }
+};
+const PP_KEY = pid => 'payment_plan_' + pid;
+
 function openPrintWindow(project, data, sections, paymentMode) {
   const {
     cats,
@@ -1231,7 +1279,7 @@ function PrintModal({
     if (!open || !project) return;
     setData(null);
     setLoading(true);
-    Promise.all([db.from('work_categories').select('*').eq('project_id', project.id).order('sort_order'), db.from('work_items').select('*').eq('project_id', project.id).order('sort_order'), db.from('purchase_categories').select('*').eq('project_id', project.id).order('sort_order'), db.from('purchase_items').select('*').eq('project_id', project.id).order('sort_order'), db.from('gallery').select('*').eq('project_id', project.id).eq('is_selected', true), db.from('bank_accounts').select('*').order('sort_order'), db.from('settings').select('*'), db.from('schedule_items').select('*').eq('project_id', project.id).order('sort_order'), db.from('schedule_events').select('*').eq('project_id', project.id).order('start_date'), db.from('payment_stages').select('*').eq('project_id', project.id).order('sort_order'), db.from('change_orders').select('*').eq('project_id', project.id).order('id', { ascending: false })]).then(([c, i, pc, pi, g, b, s, sched, sevents, pay, co]) => {
+    Promise.all([qvCats(project.id), qvItems(project.id), db.from('purchase_categories').select('*').eq('project_id', project.id).order('sort_order'), db.from('purchase_items').select('*').eq('project_id', project.id).order('sort_order'), db.from('gallery').select('*').eq('project_id', project.id).eq('is_selected', true), db.from('bank_accounts').select('*').order('sort_order'), db.from('settings').select('*'), db.from('schedule_items').select('*').eq('project_id', project.id).order('sort_order'), db.from('schedule_events').select('*').eq('project_id', project.id).order('start_date'), db.from('payment_stages').select('*').eq('project_id', project.id).order('sort_order'), db.from('change_orders').select('*').eq('project_id', project.id).order('id', { ascending: false })]).then(([c, i, pc, pi, g, b, s, sched, sevents, pay, co]) => {
       const sObj = {};
       (s.data || []).forEach(x => sObj[x.key] = x.value);
       setData({
@@ -3466,8 +3514,8 @@ function ProjectSummaryTab({
     });
     lastSaved.current = JSON.stringify(project);
     isDirty.current = false;
-    db.from('work_categories').select('*').eq('project_id', project.id).order('sort_order').then(r => setCats(r.data || []));
-    db.from('work_items').select('*').eq('project_id', project.id).then(r => setItems(r.data || []));
+    qvCats(project.id).then(r => setCats(r.data || []));
+    qvItems(project.id).then(r => setItems(r.data || []));
     db.from('purchase_items').select('*').eq('project_id', project.id).then(r => setPurchaseItems(r.data || []));
     db.from('change_orders').select('*').eq('project_id', project.id).then(r => setChangeOrders(r.data || []));
     db.from('bank_accounts').select('*').order('sort_order').then(r => setBankAccounts(r.data || []));
@@ -3840,7 +3888,9 @@ function WorkDetailTab({
   onLock,
   showCost
 }) {
-  const [scheme, setScheme] = useState('A'); // A/B 方案
+  const [scheme, setScheme] = useState(null); // 目前檢視的報價版本
+  const [versions, setVersions] = useState([]);
+  const [activeVersion, setActiveVersionState] = useState(null);
   const [cats, setCats] = useState([]);
   const [items, setItems] = useState([]);
   const [collapsed, setCollapsed] = useState({});
@@ -3864,8 +3914,16 @@ function WorkDetailTab({
   const [importText, setImportText] = useState('');
   const [importPreview, setImportPreview] = useState([]);
   const load = useCallback(async () => {
-    const { data: c } = await db.from('work_categories').select('*').eq('project_id', project.id).eq('scheme', scheme).order('sort_order');
-    const { data: i } = await db.from('work_items').select('*').eq('project_id', project.id).eq('scheme', scheme).order('sort_order');
+    const vs = await getQuoteVersions(project.id);
+    const av = await getActiveQuoteVersion(project.id, vs);
+    setVersions(vs);
+    setActiveVersionState(av);
+    if (!scheme || !vs.includes(scheme)) { setScheme(av); return; }
+    const { data: call } = await db.from('work_categories').select('*').eq('project_id', project.id).order('sort_order');
+    const c = (call || []).filter(x => (x.scheme || 'A') === scheme);
+    const ids = new Set(c.map(x => x.id));
+    const { data: iall } = await db.from('work_items').select('*').eq('project_id', project.id).order('sort_order');
+    const i = (iall || []).filter(x => ids.has(x.category_id));
     setCats(c || []);
     setItems(i || []);
   }, [project.id, scheme]);
@@ -4053,7 +4111,8 @@ function WorkDetailTab({
       unit_price: 0,
       cost_price: 0,
       notes: '',
-      sort_order: list.length
+      sort_order: list.length,
+      scheme: scheme
     });
     load();
   };
@@ -4195,7 +4254,8 @@ function WorkDetailTab({
       cost_price: r.cost_price || 0,
       unit_price: r.unit_price || 0,
       notes: '',
-      sort_order: base + i
+      sort_order: base + i,
+      scheme: scheme
     })));
     toast(`已匯入 ${importPreview.length} 筆細項`);
     setImportCatId(null);
@@ -4205,49 +4265,70 @@ function WorkDetailTab({
   };
   const realCost = items.reduce((s, i) => s + (i.cost_price || 0) * i.quantity, 0);
 
-  const copySchemeAtoB = async () => {
-    if (!confirm('此動作會以 A 方案覆蓋現有 B 方案，確定繼續？')) return;
-    const { data: bCats } = await db.from('work_categories').select('id').eq('project_id', project.id).eq('scheme', 'B');
-    for (const c of bCats || []) {
-      await db.from('work_items').delete().eq('category_id', c.id);
-      await db.from('work_categories').delete().eq('id', c.id);
-    }
-    const { data: aCats } = await db.from('work_categories').select('*').eq('project_id', project.id).eq('scheme', 'A').order('sort_order');
-    const { data: aItems } = await db.from('work_items').select('*').eq('project_id', project.id).eq('scheme', 'A').order('sort_order');
-    for (const cat of aCats || []) {
-      const { data: newCat } = await db.from('work_categories').insert({ project_id: project.id, name: cat.name, sort_order: cat.sort_order, scheme: 'B' }).select().single();
-      if (newCat) {
-        const its = (aItems || []).filter(i => i.category_id === cat.id);
-        for (const item of its) {
-          await db.from('work_items').insert({ project_id: project.id, category_id: newCat.id, name: item.name, unit: item.unit, quantity: item.quantity, unit_price: item.unit_price, cost_price: item.cost_price, notes: item.notes, sort_order: item.sort_order, scheme: 'B' });
-        }
+  const nextVersionName = () => {
+    const nums = versions.map(v => (/^v(\d+)$/i.exec(v) || [])[1]).filter(Boolean).map(Number);
+    return 'v' + ((nums.length ? Math.max(...nums) : 0) + 1);
+  };
+  const createVersion = async (copyFrom) => {
+    const name = nextVersionName();
+    const msg = copyFrom
+      ? `以「${copyFrom}」的內容建立新版本「${name}」，並設為目前報價？\n原版本會完整保留。`
+      : `建立空白的新版本「${name}」，並設為目前報價？\n原版本會完整保留。`;
+    if (!confirm(msg)) return;
+    if (copyFrom) {
+      const { data: call } = await db.from('work_categories').select('*').eq('project_id', project.id).order('sort_order');
+      const srcCats = (call || []).filter(x => (x.scheme || 'A') === copyFrom);
+      const { data: iall } = await db.from('work_items').select('*').eq('project_id', project.id).order('sort_order');
+      for (const cat of srcCats) {
+        const { data: newCat } = await db.from('work_categories').insert({ project_id: project.id, name: cat.name, sort_order: cat.sort_order, scheme: name, is_visible: cat.is_visible }).select().single();
+        if (!newCat) continue;
+        const its = (iall || []).filter(i => i.category_id === cat.id);
+        if (its.length) await db.from('work_items').insert(its.map(it => ({ project_id: project.id, category_id: newCat.id, name: it.name, unit: it.unit, quantity: it.quantity, unit_price: it.unit_price, cost_price: it.cost_price, notes: it.notes, sort_order: it.sort_order, scheme: name })));
       }
+    } else {
+      const base = ['前置、拆除、清潔工程', '水電、弱電工程', '油漆工程', '泥作工程', '清潔'];
+      for (let k = 0; k < base.length; k++) await db.from('work_categories').insert({ project_id: project.id, name: base[k], sort_order: k, scheme: name });
     }
-    toast('已複製 A 方案到 B 方案');
+    await setActiveQuoteVersion(project.id, name);
+    toast(`已建立報價 ${name}，並設為目前報價`);
+    setScheme(name);
     load();
   };
+  const makeActive = async () => {
+    await setActiveQuoteVersion(project.id, scheme);
+    setActiveVersionState(scheme);
+    toast(`已將「${scheme}」設為目前報價（總表、列印、請款、合約都以此版本計算）`);
+  };
+  const verLabel = v => /^[A-Z]$/.test(v) ? `${v} 方案` : v;
 
   return /*#__PURE__*/React.createElement("div", null,
     React.createElement("div", { className: "flex gap-2 mb-3", style: { borderBottom: '2px solid #E8E8E0', paddingBottom: 12 } },
+      versions.map(v => React.createElement("button", {
+        key: v,
+        className: "btn btn-sm " + (scheme === v ? "btn-primary" : "btn-ghost"),
+        onClick: () => setScheme(v)
+      }, "報價 " + verLabel(v) + (v === activeVersion ? " ★" : ""))),
       React.createElement("button", {
-        className: "btn btn-sm " + (scheme === 'A' ? "btn-primary" : "btn-ghost"),
-        onClick: () => setScheme('A')
-      }, "報價 A 方案"),
-      React.createElement("button", {
-        className: "btn btn-sm " + (scheme === 'B' ? "btn-primary" : "btn-ghost"),
-        onClick: () => setScheme('B')
-      }, "報價 B 方案"),
-      scheme === 'B' && React.createElement("button", {
         className: "btn btn-ghost btn-sm",
-        style: { color: '#555', borderColor: '#999', marginLeft: 8 },
-        onClick: copySchemeAtoB
-      }, "⟳ 複製 A 方案架構")
+        style: { marginLeft: 8 },
+        onClick: () => createVersion(scheme)
+      }, "＋ 新增版本（複製目前）"),
+      React.createElement("button", {
+        className: "btn btn-ghost btn-sm",
+        onClick: () => createVersion(null)
+      }, "＋ 空白版本"),
+      scheme && scheme !== activeVersion && React.createElement("button", {
+        className: "btn btn-ghost btn-sm",
+        style: { color: '#7A5A00', borderColor: '#C8A951' },
+        onClick: makeActive
+      }, "設為目前報價"),
+      React.createElement("span", { className: "text-sm text-muted", style: { marginLeft: 'auto', alignSelf: 'center' } }, "★ 目前報價（總表、列印、請款依此計算）")
     ),
     /*#__PURE__*/React.createElement("div", {
     className: "flex justify-between items-center mb-4"
   }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
     className: "section-title"
-  }, scheme === 'A' ? "工程明細　A 方案" : "工程明細　B 方案"), showCost && /*#__PURE__*/React.createElement("div", {
+  }, "工程明細　" + (scheme ? verLabel(scheme) : '') + (scheme && scheme === activeVersion ? "（目前報價）" : "")), showCost && /*#__PURE__*/React.createElement("div", {
     className: "text-sm text-muted mt-1"
   }, "\u767C\u5305\u5BE6\u969B\u6210\u672C\uFF1A", fmt(realCost), " \uFF5C \u9810\u4F30\u6BDB\u5229\uFF1A", fmt(workTotal - realCost))), /*#__PURE__*/React.createElement("div", {
     className: "flex gap-2"
@@ -5086,7 +5167,7 @@ function ChangeOrdersTab({
       const { data: data2 } = await db.from('change_orders').select('*').eq('project_id', project.id).order('id', { ascending: false });
       data = data2;
     }
-    const { data: c } = await db.from('work_categories').select('name').eq('project_id', project.id).eq('scheme', 'A');
+    const { data: c } = await qvCats(project.id);
     setOrders(data || []);
     setCats(c || []);
   }, [project.id]);
@@ -5919,7 +6000,7 @@ function ScheduleTab({
   });
   const [showAddEvent, setShowAddEvent] = useState(false);
   const load = useCallback(async () => {
-    const [wc, si, se, h, pt] = await Promise.all([db.from('work_categories').select('*').eq('project_id', project.id).order('sort_order'), db.from('schedule_items').select('*').eq('project_id', project.id).order('sort_order'), db.from('schedule_events').select('*').eq('project_id', project.id).order('start_date'), db.from('holidays').select('*').order('start_date'), db.from('todos').select('*').eq('project_id', project.id).eq('todo_type', 'purchase').order('created_at')]);
+    const [wc, si, se, h, pt] = await Promise.all([qvCats(project.id), db.from('schedule_items').select('*').eq('project_id', project.id).order('sort_order'), db.from('schedule_events').select('*').eq('project_id', project.id).order('start_date'), db.from('holidays').select('*').order('start_date'), db.from('todos').select('*').eq('project_id', project.id).eq('todo_type', 'purchase').order('created_at')]);
     setWorkCats(wc.data || []);
     setItems(si.data || []);
     setEvents(se.data || []);
@@ -8728,7 +8809,7 @@ function SettlementTab({
       data: v
     }, {
       data: co
-    }] = await Promise.all([db.from('vendor_settlements').select('*').eq('project_id', project.id).order('created_at'), db.from('work_items').select('*').eq('project_id', project.id), db.from('work_categories').select('*').eq('project_id', project.id).order('sort_order'), db.from('vendors').select('*').order('name'), db.from('change_orders').select('*').eq('project_id', project.id)]);
+    }] = await Promise.all([db.from('vendor_settlements').select('*').eq('project_id', project.id).order('created_at'), qvItems(project.id), qvCats(project.id), db.from('vendors').select('*').order('name'), db.from('change_orders').select('*').eq('project_id', project.id)]);
     let r = r0;
     let loadErr = rErr;
     if (loadErr) {
@@ -9792,13 +9873,10 @@ function PaymentTab({
   const [changeIncluded, setChangeIncluded] = useState(() => readChangeIncluded(project.id)); // 追加減是否納入本期（記在瀏覽器）
   const [loading, setLoading] = useState(true);
 
-  const DEFAULT_STAGES = [
-    { name: '第一期　設計風格樣式確認', percentage: 10 },
-    { name: '第二期　開工款',           percentage: 30 },
-    { name: '第三期　木工天花板封版完成', percentage: 25 },
-    { name: '第四期　天花及壁面油漆批土完成', percentage: 25 },
-    { name: '尾款　工地清潔現場驗收完工', percentage: 10 },
-  ];
+  const [planKey, setPlanKey] = useState('five');
+  const DEFAULT_STAGES = (PAYMENT_PLANS[planKey] || PAYMENT_PLANS.five).stages;
+  const planRef = React.useRef('five');
+  const stagesFor = k => (PAYMENT_PLANS[k] || PAYMENT_PLANS.five).stages;
 
   const calcGrandTotal = (wi, pi) => {
     const wTotal = wi.reduce((s, i) => s + (i.unit_price || 0) * (i.quantity || 0), 0);
@@ -9812,6 +9890,7 @@ function PaymentTab({
 
   const buildRows = (gt) => {
     let cumulative = 0;
+    const DEFAULT_STAGES = stagesFor(planRef.current);
     return DEFAULT_STAGES.map((d, i) => {
       let amt = i === DEFAULT_STAGES.length - 1
         ? Math.round(gt) - cumulative
@@ -9832,7 +9911,8 @@ function PaymentTab({
     return false;
   };
 
-  const resetAndRecalc = async (gt, existingStages) => {
+  const resetAndRecalc = async (gt, existingStages, keepNames = true) => {
+    const DEFAULT_STAGES = stagesFor(planRef.current);
     // 刪除所有舊的，保留名稱、已付金額（paid_amount > 0 才保留日期）
     const paidMap = {};
     existingStages.forEach(s => {
@@ -9854,7 +9934,7 @@ function PaymentTab({
       const prev = paidMap[i] || {};
       return {
         project_id: project.id,
-        name: prev.name || d.name,
+        name: (keepNames && prev.name) || d.name,
         amount: amt,
         sort_order: i,
         paid_amount: prev.paid_amount || 0,
@@ -9878,7 +9958,7 @@ function PaymentTab({
       try {
         const [sRes, wiRes, piRes, coRes] = await Promise.all([
           db.from('payment_stages').select('*').eq('project_id', project.id).order('sort_order'),
-          db.from('work_items').select('*').eq('project_id', project.id),
+          qvItems(project.id),
           db.from('purchase_items').select('*').eq('project_id', project.id),
           db.from('change_orders').select('*').eq('project_id', project.id),
         ]);
@@ -9887,6 +9967,10 @@ function PaymentTab({
         const pi = piRes.data || [];
         const co = coRes.data || [];
         const existingStages = sRes.data || [];
+        const { data: ppRow } = await db.from('settings').select('value').eq('key', PP_KEY(project.id)).maybeSingle();
+        const savedPlan = ppRow && PAYMENT_PLANS[ppRow.value] ? ppRow.value : 'five';
+        planRef.current = savedPlan;
+        if (!cancelled) setPlanKey(savedPlan);
         const gt = calcGrandTotal(wi, pi);
         setGrandTotal(gt);
         // 計算追加追減總差額（含管理費）
@@ -9921,7 +10005,19 @@ function PaymentTab({
     return () => { cancelled = true; };
   }, [project.id]);
 
-  const LAST_IDX = DEFAULT_STAGES.length - 1;
+  const LAST_IDX = stages.length - 1;
+  const changePlan = async (k) => {
+    if (k === planKey) return;
+    const paid = stages.some(s => (s.paid_amount || 0) > 0 || s.paid_date);
+    if (!confirm(`改為「${PAYMENT_PLANS[k].label}」？\n各期名稱及金額會依新方式重新建立${paid ? '（已收款記錄依期別順序保留）' : ''}。`)) return;
+    await db.from('settings').upsert({ key: PP_KEY(project.id), value: k }, { onConflict: 'key' });
+    planRef.current = k;
+    setPlanKey(k);
+    const fixed = await resetAndRecalc(grandTotal, stages, false);
+    setStages(fixed);
+    if (onStagesChange) onStagesChange(fixed);
+    toast('已改為' + PAYMENT_PLANS[k].label);
+  };
   const totalPaid = stages.reduce((s, st) => {
     if ((st.paid_amount || 0) > 0) return s + (st.paid_amount || 0);
     if (st.paid_date) return s + (st.amount || 0); // 有日期視為已付全額
@@ -9963,7 +10059,7 @@ function PaymentTab({
           .select('*').eq('project_id', project.id).order('sort_order');
         if (selErr) { toast('讀取失敗: ' + selErr.message, 'error'); return; }
         setStages(fresh && fresh.length > 0 ? fresh : []);
-        toast('已建立5期請款，共 ' + (fresh?.length || 0) + ' 筆');
+        toast('已建立請款階段，共 ' + (fresh?.length || 0) + ' 筆');
       }
     } else {
       const fixed = await resetAndRecalc(grandTotal, stages);
@@ -9999,7 +10095,11 @@ function PaymentTab({
           React.createElement('strong', { style: { color: '#2E4D5C' } }, fmt(grandTotal))
         )
       ),
-      React.createElement('div', { className: 'flex gap-2' },
+      React.createElement('div', { className: 'flex gap-2', style: { alignItems: 'center' } },
+        React.createElement('span', { className: 'text-sm text-muted' }, '請款方式'),
+        React.createElement('select', { className: 'form-select', style: { width: 'auto', fontSize: 13 }, value: planKey, onChange: e => changePlan(e.target.value) },
+          Object.entries(PAYMENT_PLANS).map(([k, p]) => React.createElement('option', { key: k, value: k }, p.label))
+        ),
         (stages.length === 0 || Math.abs(diff) > 1) && React.createElement('button', {
           className: 'btn btn-ghost btn-sm',
           style: { borderColor: '#C8A951', color: '#7A5A00' },
@@ -10011,7 +10111,7 @@ function PaymentTab({
     React.createElement('div', { className: 'card mb-4' },
       React.createElement('div', { className: 'card-header' },
         React.createElement('div', { className: 'card-title' }, '請款階段'),
-        React.createElement('div', { className: 'text-sm text-muted' }, '修改第一至四期金額，尾款自動補足差額')
+        React.createElement('div', { className: 'text-sm text-muted' }, '修改前幾期金額，最後一期自動補足差額')
       ),
       React.createElement('div', { className: 'table-wrap' },
         React.createElement('table', null,
@@ -10213,7 +10313,7 @@ function ContractTab({ project }) {
       // 讀取 payment_stages 以填入付款資訊
       const [stagesRes, wiRes] = await Promise.all([
         db.from('payment_stages').select('*').eq('project_id', project.id).order('sort_order'),
-        db.from('work_items').select('*').eq('project_id', project.id),
+        qvItems(project.id),
       ]);
       const stages = stagesRes.data || [];
       const wi = wiRes.data || [];
