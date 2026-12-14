@@ -707,6 +707,8 @@ const PAYMENT_PLANS = {
     { name: '第三期　木工天花板封版完成', percentage: 25 },
     { name: '第四期　天花及壁面油漆批土完成', percentage: 25 },
     { name: '尾款　工地清潔現場驗收完工', percentage: 10 }] },
+  full: { label: '一期（完工 100%）', stages: [
+    { name: '完工款', percentage: 100 }] },
   half: { label: '兩期（開工 50%／完工 50%）', stages: [
     { name: '第一期　開工款', percentage: 50 },
     { name: '第二期　完工款', percentage: 50 }] }
@@ -752,14 +754,15 @@ function openPrintWindow(project, data, sections, paymentMode) {
   // bankHTML defined at top level so all sections can use it
   // paymentMode passed from PrintModal ('personal' or 'company')
   const isCompany = paymentMode === 'company';
+  const isInvoice = paymentMode === 'invoice';
   const bankHTML = `<div class="section-title">付款方式</div>
     <div style="font-size:11px;line-height:2">
-      ${isCompany ? '戶名：三山設計 9fold studio<br>統一編號：90535151<br>支票抬頭：三山設計 9fold studio' : '銀行：台北富邦 營業部（012）<br>帳號：81680008713711<br>支票抬頭：鄭凱群'}<br>
-      <span style="color:#888">※ 請於收到後三日內完成匯款，感謝您的配合！</span>
+      ${isInvoice ? '完工後檢附請款單及完工照片請款' : (isCompany ? '戶名：三山設計 9fold studio<br>統一編號：90535151<br>支票抬頭：三山設計 9fold studio' : '銀行：台北富邦 營業部（012）<br>帳號：81680008713711<br>支票抬頭：鄭凱群')}<br>
+      ${isInvoice ? '' : '<span style="color:#888">※ 請於收到後三日內完成匯款，感謝您的配合！</span>'}
     </div>`;
 
   // paymentBlock 定義在頂層，所有頁面都可使用
-  const paymentBlock = isCompany ? `付款方式：匯款 或 開立支票（抬頭：三山設計 9fold studio）<br>公司：三山設計 9fold studio　統一編號：90535151` : `付款方式：匯款 或 開立支票（抬頭：鄭凱群）<br>銀行：台北富邦 營業部（012）　帳號：81680008713711`;
+  const paymentBlock = isInvoice ? `付款方式：完工後檢附請款單及完工照片請款` : isCompany ? `付款方式：匯款 或 開立支票（抬頭：三山設計 9fold studio）<br>公司：三山設計 9fold studio　統一編號：90535151` : `付款方式：匯款 或 開立支票（抬頭：鄭凱群）<br>銀行：台北富邦 營業部（012）　帳號：81680008713711`;
 
   // ── Summary Page ──
   // 頁頭（專案名稱＋章節名），工程明細與追加減明細共用
@@ -817,6 +820,7 @@ function openPrintWindow(project, data, sections, paymentMode) {
           <div style="font-size:12px;color:#555;margin-bottom:14px"># ${invoiceNo}</div>
           <div style="font-size:10px;font-weight:700;letter-spacing:.12em;color:#888;text-transform:uppercase;margin-bottom:6px">Date</div>
           <div style="font-size:12px;color:#555">${dateStr}</div>
+          ${project.start_date ? `<div style="font-size:10px;font-weight:700;letter-spacing:.12em;color:#888;margin:14px 0 6px">動工日期</div><div style="font-size:12px;color:#555">${String(project.start_date).split('T')[0].replace(/-/g, '/')}</div>` : ''}
         </div>
         <!-- Right: BILLED TO + Payment Items -->
         <div>
@@ -865,6 +869,7 @@ function openPrintWindow(project, data, sections, paymentMode) {
       <div style="margin-bottom:24px"></div>
 
       <!-- Footer note + signature -->
+      ${(project.notes || '').split('\n').map(t => t.trim()).filter(Boolean).length ? `<div style="font-size:11px;color:#333;line-height:1.9;margin-bottom:10px"><div style="font-weight:700;margin-bottom:2px">注意事項</div>${(project.notes || '').split('\n').map(t => t.trim()).filter(Boolean).map((t, i) => `<div>${i + 1}. ${esc(t)}</div>`).join('')}</div>` : ''}
       <div style="font-size:11px;color:#555;margin-bottom:20px">＊未列項目及尺寸增加均列為追加項目</div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:40px;border-top:1px solid #DDD;padding-top:16px">
         <div style="font-size:12px;font-weight:700;color:#1A1A18">Accepted by</div>
@@ -1272,7 +1277,18 @@ function PrintModal({
     payment: true,
     change: false
   });
-  const [paymentMode, setPaymentMode] = useState('personal');
+  const [paymentMode, setPaymentModeState] = useState('personal');
+  const setPaymentMode = v => {
+    setPaymentModeState(v);
+    if (project) db.from('settings').upsert({ key: 'print_payment_mode_' + project.id, value: v }, { onConflict: 'key' });
+  };
+  useEffect(() => {
+    if (!open || !project) return;
+    db.from('settings').select('value').eq('key', 'print_payment_mode_' + project.id).maybeSingle().then(r => {
+      if (r.data && ['personal', 'company', 'invoice'].includes(r.data.value)) setPaymentModeState(r.data.value);
+      else setPaymentModeState('personal');
+    });
+  }, [open, project && project.id]);
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
   useEffect(() => {
@@ -1361,6 +1377,10 @@ function PrintModal({
     val: 'company',
     label: '公司',
     sub: '三山設計 9fold studio / 統編 90535151'
+  }, {
+    val: 'invoice',
+    label: '完工請款',
+    sub: '完工後檢附請款單及完工照片請款（不列帳戶）'
   }].map(opt => /*#__PURE__*/React.createElement("label", {
     key: opt.val,
     onClick: () => setPaymentMode(opt.val),
@@ -3633,6 +3653,17 @@ function ProjectSummaryTab({
     className: "form-input",
     value: p.address || '',
     onChange: e => upd('address', e.target.value)
+  }))), /*#__PURE__*/React.createElement("div", {
+    className: "grid-2"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "form-group"
+  }, /*#__PURE__*/React.createElement("label", {
+    className: "form-label"
+  }, "動工日期"), /*#__PURE__*/React.createElement("input", {
+    className: "form-input",
+    type: "date",
+    value: p.start_date?.split('T')[0] || '',
+    onChange: e => upd('start_date', e.target.value || null)
   }))))), /*#__PURE__*/React.createElement("div", {
     className: "card mb-4"
   }, /*#__PURE__*/React.createElement("div", {
@@ -10426,7 +10457,7 @@ function ContractTab({ project }) {
         <div class="clause-title">五、工程期限</div>
         <div class="clause-body">
           <div class="sub">1. 工期預估：　　　日曆天完成</div>
-          <div class="sub">2. 開工日期：中華民國　　　年　　　月　　　日</div>
+          <div class="sub">2. 開工日期：${project.start_date ? (() => { const d = String(project.start_date).split('T')[0].split('-'); return '中華民國 ' + (+d[0] - 1911) + ' 年 ' + (+d[1]) + ' 月 ' + (+d[2]) + ' 日'; })() : '中華民國　　　年　　　月　　　日'}</div>
           <div class="sub">3. 完工日期：中華民國　　　年　　　月　　　日</div>
           <div class="sub">4. 如因追加工程或設計變更，甲方應同意合理順延工期，相關日期由雙方另議。</div>
           <div class="sub">5. 遇不可抗力事件或非乙方可歸責因素致進度延誤者，經雙方現場會勘確認後，得延長工期。</div>
